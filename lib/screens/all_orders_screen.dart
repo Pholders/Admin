@@ -6,8 +6,8 @@ import '../widgets/admin/admin_ui.dart';
 import '../widgets/admin/record_details.dart';
 import '../widgets/admin/records_ui.dart';
 
-/// Every pharmacy order, from `GET /admin/orders`. View-only: there is no
-/// endpoint to cancel or change an order.
+/// Every pharmacy order, from `GET /admin/orders`. An order still in
+/// progress can be cancelled from its detail page; nothing else changes here.
 class AllOrdersScreen extends StatelessWidget {
   const AllOrdersScreen({super.key});
 
@@ -22,7 +22,7 @@ class AllOrdersScreen extends StatelessWidget {
       currentPage: 'All Orders',
       title: 'All Orders',
       subtitle: 'Pharmacy orders across the platform. Orders are collected at the pharmacy.',
-      note: 'Orders are view-only here.',
+      note: 'Open an order to see its history. Orders still in progress can be cancelled from there.',
       resource: AdminResource.orders,
       listKey: 'orders',
       noun: 'orders',

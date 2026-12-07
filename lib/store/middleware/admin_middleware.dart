@@ -253,6 +253,10 @@ class AdminMiddleware {
         return api.listTickets(p);
       case AdminResource.reviews:
         return api.listReviews(p);
+      case AdminResource.notifications:
+        return api.listNotifications(p);
+      case AdminResource.notificationCounts:
+        return api.notificationCounts();
       case AdminResource.securityAlertStats:
         return api.securityAlertStats();
       case AdminResource.securityAlerts:
@@ -354,6 +358,14 @@ class AdminMiddleware {
           hidden: action.hidden, reason: action.reason);
     }
     if (action is DeleteReviewAction) return api.deleteReview(action.reviewId);
+    if (action is CancelOrderAction) {
+      return api.cancelOrder(action.orderId, action.reason, notifyPatient: action.notifyPatient);
+    }
+    if (action is MarkNotificationReadAction) {
+      return api.markNotificationRead(action.notificationId, read: action.read);
+    }
+    if (action is MarkAllNotificationsReadAction) return api.markAllNotificationsRead();
+    if (action is DismissNotificationAction) return api.dismissNotification(action.notificationId);
     if (action is ReviewSecurityAlertAction) {
       return api.reviewSecurityAlert(action.alertId,
           status: action.status,

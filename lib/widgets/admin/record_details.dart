@@ -1,12 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_redux/flutter_redux.dart';
 
 import 'package:pholders_admin/store.dart';
+import '../../core/error/failures.dart';
 import '../../theme/app_colors.dart';
+import '../common/status_badge.dart';
+import 'account_profile.dart';
 import 'admin_format.dart';
 import 'admin_ui.dart';
 import 'records_ui.dart';
 
-/// Detail dialogs for the view-only records. Each fetches its record as it
+/// Detail pages for the view-only records: a header with the key figures
+/// above grouped cards, like the account pages. Each fetches its record as it
 /// opens and links to the records it references, which open on top.
 ///
 /// The backend never sends clinical text, ID or medical-aid numbers,
@@ -74,22 +81,207 @@ Future<void> showAppointmentDetail(BuildContext context, Object id, {Map<String,
 Future<void> showPrescriptionDetail(BuildContext context, Object id, {Map<String, dynamic> row = const {}}) =>
     showAdminDetail(context, (_) => _PrescriptionDetail(id: id, row: row));
 
-String _person(Map<String, dynamic> r, String prefix) {
+// ─── Shared ───────────────────────────────────────────────────────────────────
+
+bool _has(dynamic v) => v != null && '$v'.trim().isNotEmpty && '$v' != '—';
+
+String? _when(dynamic v) => _has(v) ? formatDate(v, withTime: true) : null;
+
+String? _humanOrNull(dynamic v) => _has(v) ? humanize('$v') : null;
+
+/// A person line for the header: name, or `#id` when the name is missing.
+String? _who(Map<String, dynamic> r, String prefix) {
   final name = r['${prefix}_name'];
   final id = r['${prefix}_id'];
-  if (name == null && id == null) return '—';
-  return [if (name != null) '$name', if (id != null) '#$id'].join(' ');
+  if (_has(name)) return '$name';
+  return id == null ? null : '${humanize(prefix)} #$id';
 }
 
-Widget _section(String title, Widget child) => Padding(
-      padding: const EdgeInsets.only(top: 20),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        SubHeading(title),
-        child,
-      ]),
-    );
+/// A linked record in a card, or [ProfileFact] "Not provided" without one.
+ProfileFact _link(String label, String? text, VoidCallback? onTap) =>
+    text == null ? ProfileFact(label, null) : ProfileFact.widget(label, RecordLink(text, onTap: onTap));
+
+/// A wide card holding a small table of related records.
+ProfileCard _tableCard(String title, IconData icon, Widget table) => ProfileCard(title, icon, wide: true, body: table);
 
 // ─── Order ────────────────────────────────────────────────────────────────────
+
+/// Statuses an order can no longer leave; the backend refuses to cancel them.
+const closedOrderStatuses = {'picked_up', 'cancelled', 'rejected'};
+
+/// Whether an admin may cancel an order in [status]. Unknown (not loaded yet)
+/// counts as no, so the button never flashes up for a closed order.
+bool orderCancellable(dynamic status) {
+  final s = '${status ?? ''}'.trim().toLowerCase();
+  return s.isNotEmpty && !closedOrderStatuses.contains(s);
+}
+
+Future<void> _cancelOrder(BuildContext context, RecordDetailState s) async {
+  final id = s.widget.id;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final outcome = await showDialog<_CancelOutcome>(
+    context: context,
+    builder: (_) => CancelOrderDialog(orderId: id, record: s.record),
+  );
+  if (!s.mounted || outcome == null) return;
+  if (outcome.order != null) {
+    s.replace({...s.record, ...outcome.order!});
+    showAdminSnack(
+        messenger,
+        outcome.notified
+            ? 'Order #$id cancelled. The patient has been told.'
+            : 'Order #$id cancelled. The patient was not notified.');
+  } else {
+    // Refused (e.g. it was collected meanwhile): show what it is now.
+    s.reload();
+  }
+}
+
+class _CancelOutcome {
+  final Map<String, dynamic>? order;
+  final bool notified;
+  const _CancelOutcome(this.order, this.notified);
+}
+
+/// Asks why the order is being cancelled and whether to tell the patient,
+/// then cancels it. Stays open on failure with the server's reason.
+class CancelOrderDialog extends StatefulWidget {
+  final Object orderId;
+  final Map<String, dynamic> record;
+  const CancelOrderDialog({super.key, required this.orderId, this.record = const {}});
+
+  static const maxReason = 500;
+
+  @override
+  State<CancelOrderDialog> createState() => _CancelOrderDialogState();
+}
+
+class _CancelOrderDialogState extends State<CancelOrderDialog> {
+  final _reason = TextEditingController();
+  bool _notify = true;
+  bool _busy = false;
+  bool _refused = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final reason = _reason.text.trim();
+    if (reason.isEmpty) {
+      setState(() => _error = 'Give a reason. It is saved on the order and shown to the patient if they are told.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final completer = Completer<dynamic>();
+    StoreProvider.of<AppState>(context, listen: false)
+        .dispatch(CancelOrderAction(widget.orderId, reason: reason, notifyPatient: _notify, completer: completer));
+    try {
+      final order = mapOf(await completer.future);
+      if (mounted) Navigator.pop(context, _CancelOutcome(order, _notify));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _refused = true;
+        _error = e is Failure ? e.message : 'Could not cancel the order.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.record;
+    final who = [_who(r, 'patient'), _who(r, 'pharmacy')].whereType<String>().join(' · ');
+    return AdminDialog(
+      title: 'Cancel order #${widget.orderId}?',
+      subtitle: [if (who.isNotEmpty) who, if (_has(r['status'])) 'Now ${humanize('${r['status']}')}'].join(' · '),
+      width: 520,
+      actions: [
+        SecondaryButton(
+          label: 'Keep order',
+          // After a refusal, closing reloads the page to show the real status.
+          onPressed: _busy ? null : () => Navigator.pop(context, _refused ? const _CancelOutcome(null, false) : null),
+        ),
+        PrimaryButton(
+          label: 'Cancel order',
+          icon: Icons.cancel_outlined,
+          color: AppColors.danger,
+          busy: _busy,
+          onPressed: _submit,
+        ),
+      ],
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        const Text(
+          'The order stops here and the pharmacy will not prepare it. This cannot be undone, '
+          'and it is recorded in the audit log under your name.',
+          style: TextStyle(fontSize: 13, height: 1.45, color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 16),
+        LabeledField(
+          label: 'Reason',
+          required: true,
+          child: TextField(
+            controller: _reason,
+            enabled: !_busy,
+            autofocus: true,
+            maxLines: 3,
+            maxLength: CancelOrderDialog.maxReason,
+            style: const TextStyle(fontSize: 13.5, color: AppColors.textPrimary),
+            decoration: InputDecoration(
+              hintText: 'e.g. Pharmacy has not responded for two days',
+              hintStyle: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+              isDense: true,
+              contentPadding: const EdgeInsets.all(12),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: AppColors.divider)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppColors.primary, width: 1.5)),
+            ),
+            onChanged: (_) {
+              if (_error != null && !_refused) setState(() => _error = null);
+            },
+          ),
+        ),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          value: _notify,
+          onChanged: _busy ? null : (v) => setState(() => _notify = v),
+          contentPadding: EdgeInsets.zero,
+          activeThumbColor: AppColors.primary,
+          title: const Text('Tell the patient',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
+          subtitle: Text(
+            _notify
+                ? 'They get a message with the reason.'
+                : 'No message is sent. Use this if you have already spoken to them.',
+            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.danger.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.danger.withValues(alpha: 0.3)),
+            ),
+            child: Text(_error!, style: const TextStyle(fontSize: 12.5, color: AppColors.danger, height: 1.4)),
+          ),
+        ],
+      ]),
+    );
+  }
+}
 
 class _OrderDetail extends StatelessWidget {
   final Object id;
@@ -105,73 +297,111 @@ class _OrderDetail extends StatelessWidget {
       builder: (context, s) {
         final r = s.record;
         final rxId = r['prescription_id'];
-        return AdminDialog(
-          title: 'Order #$id',
-          subtitle: [r['pharmacy_name'], r['patient_name']].whereType<Object>().join(' · '),
-          width: 820,
-          actions: [PrimaryButton(label: 'Done', onPressed: () => closeAdminDetail(context))],
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            s.statusBar,
-            FactGrid([
-              ('Status', statusBadge(r['status'])),
-              if (r['hours_in_status'] != null) ...[
-                (
+        final overdue = r['is_overdue'] == true;
+        final inProgress = r['hours_in_status'] != null;
+        return ProfilePage(
+          statusBar: s.statusBar,
+          dialogTitle: 'Order #$id',
+          dialogSubtitle: [r['pharmacy_name'], r['patient_name']].whereType<Object>().join(' · '),
+          header: (_) => ProfileHeader(
+            avatar: const ProfileIcon(Icons.receipt_long_outlined),
+            name: 'Order #$id',
+            role: 'Order',
+            badges: [
+              statusBadge(r['status']),
+              if (overdue) overdueBadge(),
+              if (_has(r['payment_type'])) StatusBadge(status: humanize('${r['payment_type']}')),
+            ],
+            contacts: [
+              if (_who(r, 'patient') != null) (Icons.person_outline, _who(r, 'patient')!),
+              if (_who(r, 'pharmacy') != null) (Icons.local_pharmacy_outlined, _who(r, 'pharmacy')!),
+            ],
+            stats: [
+              ProfileStat('Total', formatRand(r['total_amount']), Icons.payments_outlined),
+              ProfileStat(
+                  'Patient pays', formatRand(r['patient_responsibility']), Icons.account_balance_wallet_outlined),
+              if (inProgress)
+                ProfileStat(
+                  overdue ? 'Overdue · in status for' : 'In status for',
+                  formatHours(r['hours_in_status']),
+                  overdue ? Icons.warning_amber_rounded : Icons.hourglass_bottom,
+                ),
+              ProfileStat('Ordered', formatDate(r['created_at']), Icons.event_outlined),
+            ],
+            actions: [
+              if (orderCancellable(r['status']))
+                PendingBuilder(
+                  mutationKey: 'order.cancel.$id',
+                  builder: (context, busy) => PrimaryButton(
+                    label: 'Cancel order',
+                    icon: Icons.cancel_outlined,
+                    color: AppColors.danger,
+                    busy: busy,
+                    onPressed: () => _cancelOrder(context, s),
+                  ),
+                ),
+            ],
+          ),
+          cards: [
+            ProfileCard('Progress', Icons.route_outlined, facts: [
+              ProfileFact.widget('Status', statusBadge(r['status'])),
+              if (inProgress) ...[
+                ProfileFact.widget(
                   'In this status for',
-                  Row(children: [
-                    Flexible(
-                      child: Text(formatHours(r['hours_in_status']),
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: r['is_overdue'] == true ? AppColors.danger : AppColors.textPrimary)),
-                    ),
-                    if (r['is_overdue'] == true) ...[const SizedBox(width: 8), overdueBadge()],
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(formatHours(r['hours_in_status']),
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: overdue ? AppColors.danger : AppColors.textPrimary)),
+                    if (overdue) ...[const SizedBox(width: 8), overdueBadge()],
                   ]),
                 ),
-                FactGrid.text('Waiting on', waitingOnLabel(r['waiting_on'])),
-                FactGrid.text('Overdue after', formatHours(r['overdue_after_hours'])),
+                ProfileFact('Waiting on', waitingOnLabel(r['waiting_on'])),
+                ProfileFact('Overdue after', formatHours(r['overdue_after_hours'])),
               ],
-              FactGrid.text('In status since', formatDate(r['status_since'], withTime: true)),
-              FactGrid.text('Payment type', humanize('${r['payment_type'] ?? ''}')),
-              FactGrid.text('Fulfilment', humanize('${r['fulfillment_type'] ?? ''}')),
-              FactGrid.text('Total', formatRand(r['total_amount'])),
-              FactGrid.text('Patient pays', formatRand(r['patient_responsibility'])),
+              ProfileFact('In status since', _when(r['status_since'])),
+              const ProfileFact('Collection', 'At the pharmacy'),
+            ]),
+            ProfileCard('Payment', Icons.payments_outlined, facts: [
+              ProfileFact('Payment type', _humanOrNull(r['payment_type'])),
+              ProfileFact('Total', formatRand(r['total_amount'])),
+              ProfileFact('Patient pays', formatRand(r['patient_responsibility'])),
               if (r['restocking_fee_amount'] != null)
-                FactGrid.text('Restocking fee', formatRand(r['restocking_fee_amount'])),
-              FactGrid.text('Patient', _person(r, 'patient')),
-              FactGrid.text('Patient email', r['patient_email']),
-              FactGrid.text('Pharmacy', _person(r, 'pharmacy')),
-              (
-                'Prescription',
-                RecordLink(
-                  '${r['prescription_number'] ?? (rxId == null ? '—' : '#$rxId')}',
-                  onTap: rxId == null ? null : () => showPrescriptionDetail(context, rxId),
-                ),
-              ),
-              if (r['payment_id'] != null)
-                (
-                  'Payment',
-                  RecordLink('#${r['payment_id']}', onTap: () => showPaymentDetail(context, r['payment_id']))
-                ),
+                ProfileFact('Restocking fee', formatRand(r['restocking_fee_amount'])),
+              _link('Payment', r['payment_id'] == null ? null : '#${r['payment_id']}',
+                  r['payment_id'] == null ? null : () => showPaymentDetail(context, r['payment_id'])),
               if (r['stripe_payment_intent_id'] != null)
-                FactGrid.text('Stripe payment intent', r['stripe_payment_intent_id']),
-              FactGrid.text('Created', formatDate(r['created_at'], withTime: true)),
-              FactGrid.text('Accepted', formatDate(r['accepted_at'], withTime: true)),
-              FactGrid.text('Prepared', formatDate(r['prepared_at'], withTime: true)),
-              FactGrid.text('Ready', formatDate(r['ready_at'], withTime: true)),
-              FactGrid.text('Completed', formatDate(r['completed_at'], withTime: true)),
-              if (r['cancelled_at'] != null) FactGrid.text('Cancelled', formatDate(r['cancelled_at'], withTime: true)),
+                ProfileFact('Stripe payment intent', '${r['stripe_payment_intent_id']}'),
+            ]),
+            ProfileCard('People', Icons.people_outline, facts: [
+              ProfileFact('Patient', _who(r, 'patient')),
+              ProfileFact('Patient email', r['patient_email']?.toString()),
+              ProfileFact('Pharmacy', _who(r, 'pharmacy')),
+              _link(
+                'Prescription',
+                _has(r['prescription_number']) ? '${r['prescription_number']}' : (rxId == null ? null : '#$rxId'),
+                rxId == null ? null : () => showPrescriptionDetail(context, rxId),
+              ),
+            ]),
+            ProfileCard('Key dates', Icons.event_note_outlined, facts: [
+              ProfileFact('Ordered', _when(r['created_at'])),
+              ProfileFact('Accepted', _when(r['accepted_at']), missing: 'Not yet'),
+              ProfileFact('Prepared', _when(r['prepared_at']), missing: 'Not yet'),
+              ProfileFact('Ready to collect', _when(r['ready_at']), missing: 'Not yet'),
+              ProfileFact('Collected', _when(r['completed_at']), missing: 'Not yet'),
+              if (r['cancelled_at'] != null) ProfileFact('Cancelled', _when(r['cancelled_at'])),
             ]),
             for (final (label, key) in const [
               ('Pharmacy notes', 'pharmacy_notes'),
               ('Cancellation reason', 'cancellation_reason'),
               ('Rejection reason', 'rejection_reason'),
             ])
-              if ('${r[key] ?? ''}'.trim().isNotEmpty) _section(label, PlainTextBlock('${r[key]}')),
+              if (_has(r[key])) ProfileCard(label, Icons.notes_outlined, wide: true, body: PlainTextBlock('${r[key]}')),
             if (r['status_history'] is List)
-              _section('Status history', _StatusTimeline(recordsOf(r['status_history']))),
-          ]),
+              ProfileCard('Status history', Icons.timeline,
+                  wide: true, body: _StatusTimeline(recordsOf(r['status_history']))),
+          ],
         );
       },
     );
@@ -197,7 +427,10 @@ class _StatusTimeline extends StatelessWidget {
                   margin: const EdgeInsets.only(top: 4),
                   width: 10,
                   height: 10,
-                  decoration: const BoxDecoration(color: AppColors.primary, shape: BoxShape.circle),
+                  decoration: BoxDecoration(
+                    color: i == events.length - 1 ? AppColors.primary : AppColors.primaryLight,
+                    shape: BoxShape.circle,
+                  ),
                 ),
                 if (i < events.length - 1) Expanded(child: Container(width: 2, color: AppColors.divider)),
               ]),
@@ -258,38 +491,53 @@ class _PaymentDetail extends StatelessWidget {
       builder: (context, s) {
         final r = s.record;
         final apptId = r['appointment_id'];
-        return AdminDialog(
-          title: 'Payment #$id',
-          subtitle: formatRand(r['amount']),
-          width: 760,
-          actions: [PrimaryButton(label: 'Done', onPressed: () => closeAdminDetail(context))],
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            s.statusBar,
-            FactGrid([
-              ('Status', statusBadge(r['payment_status'])),
-              FactGrid.text('Amount', formatRand(r['amount'])),
-              FactGrid.text('Method', humanize('${r['payment_method'] ?? ''}')),
-              if (r['medical_aid_provider'] != null) FactGrid.text('Medical aid', r['medical_aid_provider']),
-              FactGrid.text('Patient', _person(r, 'patient')),
-              FactGrid.text('Patient email', r['patient_email']),
-              FactGrid.text('Doctor', _person(r, 'doctor')),
-              (
-                'Appointment',
-                RecordLink(apptId == null ? '—' : '#$apptId',
-                    onTap: apptId == null ? null : () => showAppointmentDetail(context, apptId))
-              ),
-              FactGrid.text('Stripe payment intent', r['stripe_payment_intent_id']),
-              FactGrid.text('Stripe transaction', r['stripe_transaction_id']),
-              FactGrid.text('Created', formatDate(r['created_at'], withTime: true)),
-              FactGrid.text('Updated', formatDate(r['updated_at'], withTime: true)),
+        return ProfilePage(
+          statusBar: s.statusBar,
+          dialogTitle: 'Payment #$id',
+          dialogSubtitle: formatRand(r['amount']),
+          header: (_) => ProfileHeader(
+            avatar: const ProfileIcon(Icons.payments_outlined),
+            name: 'Payment #$id',
+            role: 'Payment',
+            badges: [
+              statusBadge(r['payment_status']),
+              if (_has(r['payment_method'])) StatusBadge(status: humanize('${r['payment_method']}')),
+            ],
+            contacts: [
+              if (_who(r, 'patient') != null) (Icons.person_outline, _who(r, 'patient')!),
+              if (_who(r, 'doctor') != null) (Icons.medical_services_outlined, _who(r, 'doctor')!),
+            ],
+            stats: [
+              ProfileStat('Amount', formatRand(r['amount']), Icons.payments_outlined),
+              ProfileStat('Paid on', formatDate(r['created_at']), Icons.event_outlined),
+            ],
+          ),
+          cards: [
+            ProfileCard('Payment', Icons.receipt_outlined, facts: [
+              ProfileFact('Amount', formatRand(r['amount'])),
+              ProfileFact.widget('Status', statusBadge(r['payment_status'])),
+              ProfileFact('Method', _humanOrNull(r['payment_method'])),
+              if (r['medical_aid_provider'] != null) ProfileFact('Medical aid', '${r['medical_aid_provider']}'),
             ]),
-            if ('${r['receipt_url'] ?? ''}'.isNotEmpty)
-              _section(
-                  'Receipt',
-                  SelectableText('${r['receipt_url']}',
-                      style: const TextStyle(fontSize: 12.5, color: AppColors.primaryDark))),
-            if ('${r['notes'] ?? ''}'.trim().isNotEmpty) _section('Notes', PlainTextBlock('${r['notes']}')),
-          ]),
+            ProfileCard('People', Icons.people_outline, facts: [
+              ProfileFact('Patient', _who(r, 'patient')),
+              ProfileFact('Patient email', r['patient_email']?.toString()),
+              ProfileFact('Doctor', _who(r, 'doctor')),
+              _link('Appointment', apptId == null ? null : '#$apptId',
+                  apptId == null ? null : () => showAppointmentDetail(context, apptId)),
+            ]),
+            ProfileCard('Stripe', Icons.credit_card, facts: [
+              ProfileFact('Payment intent', r['stripe_payment_intent_id']?.toString()),
+              ProfileFact('Transaction', r['stripe_transaction_id']?.toString()),
+              ProfileFact('Receipt', r['receipt_url']?.toString()),
+            ]),
+            ProfileCard('Record', Icons.history, facts: [
+              ProfileFact('Created', _when(r['created_at'])),
+              ProfileFact('Updated', _when(r['updated_at'])),
+            ]),
+            if (_has(r['notes']))
+              ProfileCard('Notes', Icons.notes_outlined, wide: true, body: PlainTextBlock('${r['notes']}')),
+          ],
         );
       },
     );
@@ -313,35 +561,67 @@ class _AppointmentDetail extends StatelessWidget {
         final r = s.record;
         final payments = recordsOf(r['payments']);
         final prescriptions = recordsOf(r['prescriptions']);
-        return AdminDialog(
-          title: 'Appointment #$id',
-          subtitle: appointmentWhen(r),
-          width: 820,
-          actions: [PrimaryButton(label: 'Done', onPressed: () => closeAdminDetail(context))],
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            s.statusBar,
-            FactGrid([
-              ('Status', statusBadge(r['status'])),
-              FactGrid.text('When', appointmentWhen(r)),
-              FactGrid.text('Patient', _person(r, 'patient')),
-              FactGrid.text('Patient email', r['patient_email']),
-              FactGrid.text('Doctor', _person(r, 'doctor')),
-              FactGrid.text(
-                  'Doctor accepted',
-                  r['doctor_accepted'] == null
-                      ? null
-                      : r['doctor_accepted'] == true
-                          ? 'Yes, ${formatDate(r['doctor_accepted_at'], withTime: true)}'
-                          : 'No'),
-              FactGrid.text('Consultation fee', formatRand(r['consultation_fee'])),
-              ('Payment status', statusBadge(r['payment_status'])),
-              FactGrid.text('Payment method', humanize('${r['payment_method'] ?? ''}')),
-              FactGrid.text('Booked', formatDate(r['created_at'], withTime: true)),
-              FactGrid.text('Updated', formatDate(r['updated_at'], withTime: true)),
+        final time = [
+          if (r['time_period'] != null) humanize('${r['time_period']}'),
+          if (r['time_slot'] != null) '${r['time_slot']}',
+        ].join(', ');
+        return ProfilePage(
+          statusBar: s.statusBar,
+          dialogTitle: 'Appointment #$id',
+          dialogSubtitle: appointmentWhen(r),
+          header: (_) => ProfileHeader(
+            avatar: const ProfileIcon(Icons.event_available_outlined),
+            name: 'Appointment #$id',
+            role: 'Appointment',
+            badges: [
+              statusBadge(r['status']),
+              if (_has(r['payment_status']))
+                StatusBadge(status: 'Payment ${humanize('${r['payment_status']}').toLowerCase()}'),
+            ],
+            contacts: [
+              if (_who(r, 'patient') != null) (Icons.person_outline, _who(r, 'patient')!),
+              if (_who(r, 'doctor') != null) (Icons.medical_services_outlined, _who(r, 'doctor')!),
+            ],
+            stats: [
+              // A plain date: shown as-is, with no time-zone shift.
+              ProfileStat('Date', formatDate(r['appointment_date']), Icons.calendar_today_outlined),
+              if (time.isNotEmpty) ProfileStat('Time', time, Icons.schedule),
+              ProfileStat('Fee', formatRand(r['consultation_fee']), Icons.payments_outlined),
+              ProfileStat('Booked', formatDate(r['created_at']), Icons.event_note_outlined),
+            ],
+          ),
+          cards: [
+            ProfileCard('Visit', Icons.event_outlined, facts: [
+              ProfileFact('When', appointmentWhen(r)),
+              ProfileFact.widget('Status', statusBadge(r['status'])),
+              ProfileFact(
+                'Doctor accepted',
+                r['doctor_accepted'] == null
+                    ? null
+                    : r['doctor_accepted'] == true
+                        ? 'Yes, ${formatDate(r['doctor_accepted_at'], withTime: true)}'
+                        : 'No',
+                missing: 'Not yet',
+              ),
+            ]),
+            ProfileCard('People', Icons.people_outline, facts: [
+              ProfileFact('Patient', _who(r, 'patient')),
+              ProfileFact('Patient email', r['patient_email']?.toString()),
+              ProfileFact('Doctor', _who(r, 'doctor')),
+            ]),
+            ProfileCard('Payment', Icons.payments_outlined, facts: [
+              ProfileFact('Consultation fee', formatRand(r['consultation_fee'])),
+              ProfileFact.widget('Payment status', statusBadge(r['payment_status'])),
+              ProfileFact('Payment method', _humanOrNull(r['payment_method'])),
+            ]),
+            ProfileCard('Record', Icons.history, facts: [
+              ProfileFact('Booked', _when(r['created_at'])),
+              ProfileFact('Updated', _when(r['updated_at'])),
             ]),
             if (r.containsKey('payments'))
-              _section(
+              _tableCard(
                 'Payments',
+                Icons.receipt_outlined,
                 RecordTable(
                   rows: payments,
                   emptyMessage: 'No payments for this appointment.',
@@ -356,8 +636,9 @@ class _AppointmentDetail extends StatelessWidget {
                 ),
               ),
             if (r.containsKey('prescriptions'))
-              _section(
+              _tableCard(
                 'Prescriptions',
+                Icons.medication_outlined,
                 RecordTable(
                   rows: prescriptions,
                   emptyMessage: 'No prescriptions from this appointment.',
@@ -372,7 +653,7 @@ class _AppointmentDetail extends StatelessWidget {
                   ],
                 ),
               ),
-          ]),
+          ],
         );
       },
     );
@@ -396,6 +677,8 @@ class _PrescriptionDetail extends StatelessWidget {
   final Map<String, dynamic> row;
   const _PrescriptionDetail({required this.id, required this.row});
 
+  static const _auditNote = 'Opening a prescription is recorded in the audit log under your name';
+
   @override
   Widget build(BuildContext context) {
     return RecordDetailLoader(
@@ -407,46 +690,72 @@ class _PrescriptionDetail extends StatelessWidget {
         final apptId = r['appointment_id'];
         final claimedBy = r['claimed_by_pharmacy_name'] ?? r['claimed_by_pharmacy_id'];
         final dispensedBy = r['dispensed_by_pharmacy_name'] ?? r['dispensed_by_pharmacy_id'];
-        return AdminDialog(
-          title: '${r['prescription_number'] ?? 'Prescription #$id'}',
-          subtitle: 'Opening a prescription is recorded in the audit log under your name',
-          width: 820,
-          actions: [PrimaryButton(label: 'Done', onPressed: () => closeAdminDetail(context))],
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            s.statusBar,
-            FactGrid([
-              ('State', prescriptionStateBadge(r['state'])),
-              ('Signature', statusBadge(r['signature_status'])),
-              FactGrid.text('Medicines', r['item_count']),
-              FactGrid.text('Patient', _person(r, 'patient')),
-              FactGrid.text('Doctor', _person(r, 'doctor')),
-              (
-                'Appointment',
-                RecordLink(apptId == null ? '—' : '#$apptId',
-                    onTap: apptId == null ? null : () => showAppointmentDetail(context, apptId))
-              ),
-              FactGrid.text('Signed', formatDate(r['signed_at'], withTime: true)),
-              FactGrid.text('Created', formatDate(r['created_at'], withTime: true)),
-              FactGrid.text(
-                  'Claimed',
-                  r['claimed'] == true
-                      ? '${claimedBy ?? 'Yes'}, ${formatDate(r['claimed_at'], withTime: true)}'
-                      : 'No'),
-              if (r['claimed'] == true)
-                FactGrid.text('Claim expires', formatDate(r['claim_expires_at'], withTime: true)),
-              FactGrid.text(
-                  'Dispensed',
-                  r['is_dispensed'] == true
-                      ? [if (dispensedBy != null) '$dispensedBy', formatDate(r['dispensed_at'], withTime: true)]
-                          .join(', ')
-                      : 'No'),
-              if (r['is_revoked'] == true) FactGrid.text('Revoked', formatDate(r['revoked_at'], withTime: true)),
+        final number = '${r['prescription_number'] ?? 'Prescription #$id'}';
+        final revoked = r['is_revoked'] == true;
+        return ProfilePage(
+          statusBar: s.statusBar,
+          dialogTitle: number,
+          dialogSubtitle: _auditNote,
+          header: (_) => ProfileHeader(
+            avatar: const ProfileIcon(Icons.medication_outlined),
+            name: number,
+            role: 'Prescription',
+            badges: [
+              prescriptionStateBadge(r['state']),
+              if (_has(r['signature_status'])) StatusBadge(status: humanize('${r['signature_status']}')),
+              if (r['claimed'] == true) const StatusBadge(status: 'Claimed', color: Color(0xFF2F80ED)),
+            ],
+            contacts: [
+              if (_who(r, 'patient') != null) (Icons.person_outline, _who(r, 'patient')!),
+              if (_who(r, 'doctor') != null) (Icons.medical_services_outlined, _who(r, 'doctor')!),
+            ],
+            stats: [
+              ProfileStat('Medicines', formatValue(r['item_count']), Icons.medication_liquid_outlined),
+              ProfileStat('Written', formatDate(r['created_at']), Icons.edit_calendar_outlined),
+              if (_has(r['signed_at'])) ProfileStat('Signed', formatDate(r['signed_at']), Icons.draw_outlined),
+            ],
+            note: _auditNote,
+          ),
+          cards: [
+            ProfileCard('Prescription', Icons.description_outlined, facts: [
+              ProfileFact.widget('State', prescriptionStateBadge(r['state'])),
+              ProfileFact.widget('Signature', statusBadge(r['signature_status'])),
+              ProfileFact('Medicines', r['item_count'] == null ? null : '${r['item_count']}'),
+              ProfileFact('Signed', _when(r['signed_at']), missing: 'Not yet'),
+              ProfileFact('Written', _when(r['created_at'])),
             ]),
-            if (r['is_revoked'] == true && '${r['revoke_reason'] ?? ''}'.trim().isNotEmpty)
-              _section('Revoke reason', PlainTextBlock('${r['revoke_reason']}')),
+            ProfileCard('People', Icons.people_outline, facts: [
+              ProfileFact('Patient', _who(r, 'patient')),
+              ProfileFact('Doctor', _who(r, 'doctor')),
+              _link('Appointment', apptId == null ? null : '#$apptId',
+                  apptId == null ? null : () => showAppointmentDetail(context, apptId)),
+            ]),
+            ProfileCard('Pharmacy claim', Icons.local_pharmacy_outlined, facts: [
+              ProfileFact.flag('Claimed', r['claimed'] ?? false),
+              if (r['claimed'] == true) ...[
+                ProfileFact('Claimed by', claimedBy?.toString()),
+                ProfileFact('Claimed on', _when(r['claimed_at'])),
+                ProfileFact('Claim expires', _when(r['claim_expires_at'])),
+              ],
+            ]),
+            ProfileCard('Dispensing', Icons.inventory_2_outlined, facts: [
+              ProfileFact.flag('Dispensed', r['is_dispensed'] ?? false),
+              if (r['is_dispensed'] == true) ...[
+                ProfileFact('Dispensed by', dispensedBy?.toString()),
+                ProfileFact('Dispensed on', _when(r['dispensed_at'])),
+              ],
+            ]),
+            if (revoked)
+              ProfileCard('Revoked', Icons.block,
+                  wide: true,
+                  facts: [
+                    ProfileFact('Revoked on', _when(r['revoked_at'])),
+                  ],
+                  body: _has(r['revoke_reason']) ? PlainTextBlock('${r['revoke_reason']}') : null),
             if (r.containsKey('orders'))
-              _section(
+              _tableCard(
                 'Orders',
+                Icons.receipt_long_outlined,
                 RecordTable(
                   rows: recordsOf(r['orders']),
                   emptyMessage: 'No orders for this prescription.',
@@ -459,7 +768,7 @@ class _PrescriptionDetail extends StatelessWidget {
                   ],
                 ),
               ),
-          ]),
+          ],
         );
       },
     );

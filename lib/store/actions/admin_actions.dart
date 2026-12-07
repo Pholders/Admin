@@ -372,6 +372,67 @@ class ReplyToTicketAction extends AdminMutationAction {
   List<AdminResource> get refreshes => const [AdminResource.supportTickets];
 }
 
+/// The bell's feed: the latest notifications, read and unread.
+const notificationFeedParams = <String, dynamic>{'limit': 30, 'offset': 0};
+
+/// Marks a notification read, or unread again.
+/// Completes with the cancelled order, shaped like the order detail.
+class CancelOrderAction extends AdminMutationAction {
+  final Object orderId;
+  final String reason;
+  final bool notifyPatient;
+
+  const CancelOrderAction(this.orderId, {required this.reason, this.notifyPatient = true, super.completer});
+
+  @override
+  String get key => 'order.cancel.$orderId';
+
+  @override
+  List<AdminResource> get refreshes => const [
+        AdminResource.orders,
+        AdminResource.overdueOrders,
+        AdminResource.orderTrackingStats,
+        AdminResource.orderTrackingPharmacies,
+        AdminResource.dashboardSummary,
+      ];
+}
+
+class MarkNotificationReadAction extends AdminMutationAction {
+  final Object notificationId;
+  final bool read;
+
+  const MarkNotificationReadAction(this.notificationId, {this.read = true, super.completer});
+
+  @override
+  String get key => 'notification.$notificationId';
+
+  @override
+  List<AdminResource> get refreshes => const [AdminResource.notifications, AdminResource.notificationCounts];
+}
+
+class MarkAllNotificationsReadAction extends AdminMutationAction {
+  const MarkAllNotificationsReadAction({super.completer});
+
+  @override
+  String get key => 'notifications.readAll';
+
+  @override
+  List<AdminResource> get refreshes => const [AdminResource.notifications, AdminResource.notificationCounts];
+}
+
+/// Removes a notification from this admin's feed; other admins keep it.
+class DismissNotificationAction extends AdminMutationAction {
+  final Object notificationId;
+
+  const DismissNotificationAction(this.notificationId, {super.completer});
+
+  @override
+  String get key => 'notification.$notificationId';
+
+  @override
+  List<AdminResource> get refreshes => const [AdminResource.notifications, AdminResource.notificationCounts];
+}
+
 /// Hides a review from the doctor's public page (and their rating), or shows
 /// it again. [reason] is required when hiding.
 class SetReviewVisibilityAction extends AdminMutationAction {
@@ -509,6 +570,10 @@ const adminStartupLoads = <(AdminResource, Map<String, dynamic>)>[
 
   // Support
   (AdminResource.supportTickets, {'limit': 50, 'offset': 0}),
+
+  // Notifications
+  (AdminResource.notifications, notificationFeedParams),
+  (AdminResource.notificationCounts, {}),
 
   // My account
   (AdminResource.profile, {}),

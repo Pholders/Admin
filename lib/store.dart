@@ -8,6 +8,7 @@ export 'store/reducers/auth_reducer.dart';
 export 'store/reducers/navigation_reducer.dart';
 export 'store/middleware/admin_middleware.dart';
 export 'store/middleware/auth_middleware.dart';
+export 'store/middleware/navigation_middleware.dart';
 export 'store/state/admin_state.dart';
 export 'store/state/app_state.dart';
 export 'store/state/auth_state.dart';

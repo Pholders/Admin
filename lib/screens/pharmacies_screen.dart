@@ -72,17 +72,10 @@ class PharmaciesScreen extends StatelessWidget {
         RecordColumn('Location',
             width: 170,
             cell: (r) => CellText(formatValue(r['city']), subtitle: r['province']?.toString())),
-        RecordColumn('Service',
-            width: 150,
-            cell: (r) {
-              final radius = numOf(r['delivery_radius']);
-              return CellText(
-                r['is_24_hours'] == true ? 'Open 24 hours' : 'Regular hours',
-                subtitle: r['delivery_available'] == true
-                    ? (radius == null ? 'Delivers' : 'Delivers within ${formatNumber(radius)} km')
-                    : 'No delivery',
-              );
-            }),
+        // Orders are collected at the pharmacy: there is no delivery.
+        RecordColumn('Hours',
+            width: 130,
+            cell: (r) => CellText(r['is_24_hours'] == true ? 'Open 24 hours' : 'Regular hours')),
         RecordColumn('Joined On', width: 120, cell: (r) => CellText(formatDate(r['created_at']))),
         const RecordColumn('Status', field: 'status', width: 110),
       ],

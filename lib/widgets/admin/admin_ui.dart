@@ -12,7 +12,7 @@ import '../dashboard/stat_card.dart';
 import 'admin_format.dart';
 import 'detail_host.dart';
 
-export 'detail_host.dart' show showAdminDetail, closeAdminDetail, AdminDetailHost;
+export 'detail_host.dart' show showAdminDetail, closeAdminDetail, AdminDetailHost, openDetailOnScreen;
 
 // ─── Store bindings ───────────────────────────────────────────────────────────
 

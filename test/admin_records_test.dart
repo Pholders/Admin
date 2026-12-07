@@ -9,6 +9,7 @@ import 'package:pholders_admin/screens/all_orders_screen.dart';
 import 'package:pholders_admin/screens/appointments_screen.dart';
 import 'package:pholders_admin/screens/billing_payments_screen.dart';
 import 'package:pholders_admin/screens/prescriptions_screen.dart';
+import 'package:pholders_admin/screens/root_shell.dart';
 import 'package:pholders_admin/screens/reviews_screen.dart';
 import 'package:pholders_admin/screens/security_alerts_screen.dart';
 import 'package:pholders_admin/screens/support_tickets_screen.dart';
@@ -16,6 +17,8 @@ import 'package:pholders_admin/screens/overdue_orders_screen.dart';
 import 'package:pholders_admin/screens/tracking_screen.dart';
 import 'package:pholders_admin/store.dart';
 import 'package:pholders_admin/widgets/admin/admin_format.dart';
+import 'package:pholders_admin/widgets/admin/record_details.dart';
+import 'package:pholders_admin/widgets/top_bar/notifications_panel.dart';
 import 'package:redux/redux.dart';
 
 /// Answers with the example bodies from the backend's admin-records guide.
@@ -29,10 +32,36 @@ class _RecordsApi extends AdminApi {
 
   bool replyEmailSent = true;
 
+  /// The bell's feed, newest first, as the guide's example shapes it.
+  final notifications = <Map<String, dynamic>>[
+    {
+      'id': 12, 'type': 'order_overdue', 'priority': 'normal', 'title': 'Order #42 is overdue',
+      'body': 'It has been "ready" at Greenside Pharmacy for 80h (allowed 72h), waiting on the patient.',
+      'data': {'orderId': 42, 'status': 'ready', 'pharmacyId': 3, 'waitingOn': 'patient', 'hoursInStatus': 80},
+      'created_at': DateTime.now().toUtc().subtract(const Duration(minutes: 5)).toIso8601String(),
+      'is_read': false, 'read_at': null,
+    },
+    {
+      'id': 11, 'type': 'security_alert', 'priority': 'high', 'title': 'Impossible travel: thandi@example.com',
+      'body': 'Login from Lagos 20 minutes after Johannesburg.',
+      'data': {'alertId': 77, 'alertType': 'IMPOSSIBLE_TRAVEL', 'severity': 'CRITICAL'},
+      'created_at': DateTime.now().toUtc().subtract(const Duration(hours: 3)).toIso8601String(),
+      'is_read': false, 'read_at': null,
+    },
+    {
+      'id': 10, 'type': 'support_ticket', 'priority': 'normal', 'title': 'New ticket: Refund question',
+      'body': 'From visitor@example.com', 'data': {'ticketId': 12},
+      'created_at': '2026-11-01T08:00:00Z', 'is_read': true, 'read_at': '2026-11-01T09:00:00Z',
+    },
+  ];
+
   /// A full page of 50 rows per list, to make the table taller than the
   /// window.
   bool fullPage = false;
   String ticketStatus = 'open';
+
+  /// When set, cancelling an order is refused with this message (a 409).
+  String? cancelRefusal;
 
   static const _order = {
     'id': 42, 'status': 'ready', 'payment_type': 'medical_aid', 'fulfillment_type': 'pickup',
@@ -165,6 +194,21 @@ class _RecordsApi extends AdminApi {
          'created_at': '2026-11-08T09:14:02Z'},
       ]};
     }
+    if (path == '$base/appointments/27') {
+      return {
+        'id': 27, 'appointment_date': '2026-11-12', 'time_period': 'morning', 'time_slot': '09:30', 'status': 'scheduled',
+        'consultation_fee': 500, 'payment_status': 'completed', 'payment_method': 'stripe', 'doctor_accepted': true,
+        'doctor_accepted_at': '2026-11-08T10:00:00Z', 'patient_id': 8, 'patient_name': 'Thandi Nkosi',
+        'patient_email': 'thandi@example.com', 'doctor_id': 5, 'doctor_name': 'Sipho Dlamini',
+        'created_at': '2026-11-08T09:14:02Z', 'updated_at': '2026-11-08T10:00:00Z',
+        'payments': [
+          {'id': 9, 'amount': 500, 'payment_method': 'stripe', 'payment_status': 'completed', 'created_at': '2026-11-08T09:15:00Z'},
+        ],
+        'prescriptions': [
+          {'id': 17, 'prescription_number': 'RX-2026-000017', 'signature_status': 'signed', 'created_at': '2026-11-07T10:00:00Z'},
+        ],
+      };
+    }
     if (path == '$base/prescriptions') return {'total': 1, 'limit': 50, 'offset': 0, 'prescriptions': [_prescription]};
     if (path == '$base/prescriptions/17') {
       return {..._prescription, 'orders': [{'id': 42, 'status': 'ready', 'pharmacy_id': 3, 'pharmacy_name': 'Greenside Pharmacy', 'created_at': '2026-11-08T09:14:02Z'}]};
@@ -174,6 +218,19 @@ class _RecordsApi extends AdminApi {
       return {'total': 1, 'limit': 50, 'offset': 0, 'tickets': [t]};
     }
     if (path == '$base/support/tickets/12') return _ticket();
+    if (path == '$base/notifications') {
+      final unread = notifications.where((n) => n['is_read'] != true).toList();
+      return {
+        'total': notifications.length, 'limit': 30, 'offset': 0,
+        'unread_count': unread.length,
+        'unread_high_count': unread.where((n) => n['priority'] == 'high').length,
+        'notifications': notifications,
+      };
+    }
+    if (path == '$base/notifications/counts') {
+      final unread = notifications.where((n) => n['is_read'] != true).toList();
+      return {'unread_count': unread.length, 'unread_high_count': unread.where((n) => n['priority'] == 'high').length};
+    }
     if (path == '$base/reviews') {
       return {'total': 1, 'limit': 50, 'offset': 0, 'reviews': [
         {'id': 4, 'rating': 1, 'review_text': 'Rude and late', 'is_verified': false, 'is_hidden': false,
@@ -235,6 +292,30 @@ class _RecordsApi extends AdminApi {
   Future<dynamic> patch(String path, {Object? body}) async {
     writes.add('PATCH $path');
     bodies[path] = body;
+    final cancel = RegExp(r'/orders/(\d+)/cancel$').firstMatch(path);
+    if (cancel != null) {
+      if (cancelRefusal != null) throw ServerFailure(cancelRefusal!);
+      return {
+        ..._order,
+        'status': 'cancelled',
+        'cancellation_reason': (body as Map)['reason'],
+        'cancelled_at': '2026-11-09T10:00:00Z',
+        'hours_in_status': null,
+        'is_overdue': false,
+      };
+    }
+    if (path.endsWith('/notifications/read-all')) {
+      for (final n in notifications) {
+        n['is_read'] = true;
+      }
+      return {'updated': 2};
+    }
+    final read = RegExp(r'/notifications/(\d+)/read$').firstMatch(path);
+    if (read != null) {
+      final n = notifications.firstWhere((n) => '${n['id']}' == read.group(1));
+      n['is_read'] = (body as Map?)?['read'] != false;
+      return n;
+    }
     if (path.contains('/support/tickets/')) {
       final b = body as Map;
       if (b['status'] != null) ticketStatus = '${b['status']}';
@@ -246,12 +327,17 @@ class _RecordsApi extends AdminApi {
   @override
   Future<dynamic> delete(String path) async {
     writes.add('DELETE $path');
+    if (path.contains('/notifications/')) {
+      notifications.removeWhere((n) => path.endsWith('/${n['id']}'));
+      return {'id': int.parse(path.split('/').last)};
+    }
     return {'id': 4};
   }
 }
 
-Future<(Store<AppState>, _RecordsApi)> _pump(WidgetTester tester, Widget screen, {_RecordsApi? api}) async {
-  tester.view.physicalSize = const Size(1920, 1200);
+Future<(Store<AppState>, _RecordsApi)> _pump(WidgetTester tester, Widget screen,
+    {_RecordsApi? api, Size size = const Size(1920, 1200)}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   api ??= _RecordsApi();
@@ -556,6 +642,58 @@ void main() {
       expect(find.textContaining('31 h so far'), findsOneWidget, reason: 'the current step');
     });
 
+    test('Only an order still in progress can be cancelled', () {
+      for (final s in ['pending', 'accepted', 'awaiting_claim', 'claim_rejected', 'preparing', 'ready']) {
+        expect(orderCancellable(s), isTrue, reason: s);
+      }
+      for (final s in ['picked_up', 'cancelled', 'rejected', '', null]) {
+        expect(orderCancellable(s), isFalse, reason: '$s');
+      }
+    });
+
+    Finder inDialog(String text) => find.descendant(of: find.byType(CancelOrderDialog), matching: find.text(text));
+
+    testWidgets('Cancel order: needs a reason, can skip telling the patient, then shows it cancelled', (tester) async {
+      final (_, api) = await _pump(tester, const AllOrdersScreen());
+      await _tap(tester, find.text('#42'));
+      await _tap(tester, find.text('Cancel order'));
+      expect(find.text('Cancel order #42?'), findsOneWidget);
+
+      await _tap(tester, inDialog('Cancel order'));
+      expect(find.textContaining('Give a reason'), findsOneWidget);
+      expect(api.writes, isNot(contains('PATCH /users/admin/orders/42/cancel')));
+
+      await tester.enterText(find.descendant(of: find.byType(CancelOrderDialog), matching: find.byType(TextField)),
+          '  Pharmacy stopped responding  ');
+      await _tap(tester, inDialog('Tell the patient'));
+      expect(find.textContaining('No message is sent'), findsOneWidget);
+      await _tap(tester, inDialog('Cancel order'));
+
+      expect(api.writes, contains('PATCH /users/admin/orders/42/cancel'));
+      expect(api.bodies['/users/admin/orders/42/cancel'],
+          {'reason': 'Pharmacy stopped responding', 'notify_patient': false});
+      expect(find.byType(CancelOrderDialog), findsNothing);
+      expect(find.text('Order #42 cancelled. The patient was not notified.'), findsOneWidget);
+      expect(find.text('Cancel order'), findsNothing, reason: 'a cancelled order cannot be cancelled again');
+      expect(find.text('Pharmacy stopped responding'), findsWidgets, reason: 'the reason now shows on the order');
+    });
+
+    testWidgets('Cancel order: a refusal stays in the dialog, and closing reloads the order', (tester) async {
+      final api = _RecordsApi()..cancelRefusal = 'Order 42 is already picked_up and cannot be cancelled.';
+      await _pump(tester, const AllOrdersScreen(), api: api);
+      await _tap(tester, find.text('#42'));
+      await _tap(tester, find.text('Cancel order'));
+      await tester.enterText(
+          find.descendant(of: find.byType(CancelOrderDialog), matching: find.byType(TextField)), 'Stuck');
+      await _tap(tester, inDialog('Cancel order'));
+      expect(inDialog('Order 42 is already picked_up and cannot be cancelled.'), findsOneWidget);
+
+      final loads = api.gets.where((g) => g == '/users/admin/orders/42').length;
+      await _tap(tester, inDialog('Keep order'));
+      expect(find.byType(CancelOrderDialog), findsNothing);
+      expect(api.gets.where((g) => g == '/users/admin/orders/42').length, loads + 1);
+    });
+
     testWidgets('Tracking: counts, stages, overdue orders and pharmacies', (tester) async {
       final (_, api) = await _pump(tester, const TrackingScreen());
       expect(api.queries['/users/admin/orders'], {'overdue': true, 'sort': 'longest_waiting', 'limit': 50, 'offset': 0});
@@ -599,4 +737,102 @@ void main() {
       expect(find.byTooltip('5 orders overdue right now'), findsOneWidget);
     });
 });
+
+  group('record pages', () {
+    for (final size in const [Size(1920, 1200), Size(1280, 800)]) {
+      final w = size.width.toInt();
+
+      testWidgets('Order: header figures and grouped cards ($w wide)', (tester) async {
+        await _pump(tester, const AllOrdersScreen(), size: size);
+        await _tap(tester, find.text('#42'));
+        expect(tester.takeException(), isNull, reason: 'laid out without overflow');
+        for (final card in ['Progress', 'Payment', 'People', 'Key dates', 'Pharmacy notes', 'Status history']) {
+          expect(find.text(card), findsWidgets, reason: '"$card" card');
+        }
+        expect(find.text('Patient pays'), findsWidgets, reason: 'header figure');
+        expect(find.text('At the pharmacy'), findsOneWidget, reason: 'collected, never delivered');
+        expect(find.text('Not yet'), findsWidgets, reason: 'steps not reached yet');
+      });
+
+      testWidgets('Appointment: grouped cards with its payments and prescriptions ($w wide)', (tester) async {
+        await _pump(tester, const AppointmentsScreen(), size: size);
+        await _tap(tester, find.text('Thandi Nkosi').first);
+        expect(tester.takeException(), isNull, reason: 'laid out without overflow');
+        for (final card in ['Visit', 'People', 'Payment', 'Record', 'Payments', 'Prescriptions']) {
+          expect(find.text(card), findsWidgets, reason: '"$card" card');
+        }
+        expect(find.text('Morning, 09:30'), findsOneWidget, reason: 'time figure');
+        expect(find.text('RX-2026-000017'), findsOneWidget, reason: 'linked prescription row');
+      });
+
+      testWidgets('Prescription: claim and dispensing cards, audit note ($w wide)', (tester) async {
+        await _pump(tester, const PrescriptionsScreen(), size: size);
+        await _tap(tester, find.text('RX-2026-000017').first);
+        expect(tester.takeException(), isNull, reason: 'laid out without overflow');
+        for (final card in ['Prescription', 'People', 'Pharmacy claim', 'Dispensing']) {
+          expect(find.text(card), findsWidgets, reason: '"$card" card');
+        }
+        expect(find.textContaining('audit log under your name'), findsOneWidget);
+        expect(find.text('Greenside Pharmacy'), findsWidgets, reason: 'claimed by');
+      });
+    }
+  });
+
+  group('top bar', () {
+    test('notification times read as time ago', () {
+      final now = DateTime.utc(2026, 11, 20, 12);
+      expect(timeAgo('2026-11-20T11:59:40Z', now: now), 'Just now');
+      expect(timeAgo('2026-11-20T11:55:00Z', now: now), '5 min ago');
+      expect(timeAgo('2026-11-20T09:00:00Z', now: now), '3 h ago');
+      expect(timeAgo('2026-11-19T09:00:00Z', now: now), 'Yesterday');
+      expect(timeAgo('2026-11-01T09:00:00Z', now: now), '1 Nov 2026');
+    });
+
+    testWidgets('The bell counts unread, red for high priority; the panel lists and updates them', (tester) async {
+      final (_, api) = await _pump(tester, const RootShell());
+      expect(find.byTooltip('2 unread, 1 high priority'), findsOneWidget);
+
+      await _tap(tester, find.byTooltip('2 unread, 1 high priority'));
+      expect(find.text('Order #42 is overdue'), findsOneWidget);
+      expect(find.text('Impossible travel: thandi@example.com'), findsOneWidget);
+      expect(find.text('5 min ago'), findsOneWidget);
+      expect(find.text('High priority'), findsOneWidget);
+
+      await _tap(tester, find.descendant(of: find.byType(NotificationsPanel), matching: find.text('Unread')));
+      expect(find.text('New ticket: Refund question'), findsNothing, reason: 'already read');
+
+      await _tap(tester, find.text('Mark all as read'));
+      expect(api.writes, contains('PATCH /users/admin/notifications/read-all'));
+      expect(find.text("You're all caught up"), findsOneWidget);
+
+      await _tap(tester, find.descendant(of: find.byType(NotificationsPanel), matching: find.text('All')));
+      await _tap(tester, find.byTooltip('More').first);
+      await _tap(tester, find.text('Dismiss'));
+      expect(api.writes, contains('DELETE /users/admin/notifications/12'));
+      expect(find.text('Order #42 is overdue'), findsNothing);
+    });
+
+    testWidgets('Clicking a notification marks it read and opens its record on its screen', (tester) async {
+      final (store, api) = await _pump(tester, const RootShell());
+      await _tap(tester, find.byTooltip('2 unread, 1 high priority'));
+      await _tap(tester, find.text('Order #42 is overdue'));
+
+      expect(api.writes, contains('PATCH /users/admin/notifications/12/read'));
+      expect(store.state.navigationState.currentRoute, 'overdue_orders');
+      expect(find.text('Back to list'), findsOneWidget, reason: 'the order opened in place');
+      expect(find.text('Order #42'), findsWidgets);
+      expect(find.byTooltip('1 unread, 1 high priority'), findsOneWidget);
+    });
+
+    testWidgets('The profile menu shows the admin and goes to their account', (tester) async {
+      final (store, _) = await _pump(tester, const RootShell());
+      expect(find.text('Ada'), findsWidgets, reason: 'the name from sign-in until the profile loads');
+      await _tap(tester, find.byTooltip('Your account'));
+      for (final item in ['My account', 'Settings', 'Admin tools', 'Sign out']) {
+        expect(find.widgetWithText(PopupMenuItem<String>, item), findsOneWidget);
+      }
+      await _tap(tester, find.text('My account'));
+      expect(store.state.navigationState.currentRoute, 'account');
+    });
+  });
 }

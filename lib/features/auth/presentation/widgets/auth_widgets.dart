@@ -189,20 +189,9 @@ class AuthScaffold extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Center(
-                    child: Container(
-                      width: 72,
-                      height: 72,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: AppColors.activeNavBackground,
-                        shape: BoxShape.circle,
-                      ),
-                      child: ClipOval(
-                        child: logo,
-                      ),
-                    ),
-                  ),
+                  // The logo is a transparent PNG: shown as-is on the card,
+                  // with no backdrop or clipping.
+                  Center(child: logo),
 
                   const SizedBox(height: 20),
 

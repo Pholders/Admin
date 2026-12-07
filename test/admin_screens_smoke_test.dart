@@ -335,7 +335,7 @@ void main() {
 
   testWidgets('My Account renders profile, sessions and activity', (tester) async {
     await _pump(tester, const AccountScreen());
-    expect(find.text('Ada Admin'), findsOneWidget);
+    expect(find.text('Ada Admin'), findsNWidgets(2), reason: 'on the page and in the top bar');
     expect(find.text('Edge on Windows'), findsOneWidget);
     expect(find.text('Pharmacy Status Changed'), findsOneWidget);
   });
@@ -465,11 +465,12 @@ void main() {
     expect(api.queries['/users/admin/pharmacies'], containsPair('limit', 200));
     expect(find.text('HealthPlus Pharmacy'), findsOneWidget);
     expect(find.text('SEED-PHARM-0001'), findsOneWidget);
-    expect(find.text('Delivers within 5 km'), findsOneWidget, reason: '"5.00" read as a number');
+    expect(find.text('Open 24 hours'), findsOneWidget);
+    expect(find.textContaining('Deliver'), findsNothing, reason: 'pharmacies do not deliver');
 
     await _tap(tester, find.text('HealthPlus Pharmacy'));
     expect(find.text('Prescription Filling'), findsOneWidget, reason: 'services from the View endpoint');
-    expect(find.text('-26.05650'), findsOneWidget);
+    expect(find.text('-26.05650, 28.02270'), findsOneWidget, reason: 'coordinates together, trimmed');
     expect(find.textContaining('MUST-NOT-RENDER'), findsNothing);
 
     await _tap(tester, find.widgetWithText(OutlinedButton, 'Suspend'));
@@ -564,6 +565,32 @@ void main() {
       expect(find.byType(Dialog), findsNothing);
       expect(find.text('Back to list'), findsOneWidget);
     });
+  }
+
+  for (final (name, screen, row, groups) in [
+    ('Patients', const PatientsScreen() as Widget, 'Pieter van Wyk',
+        ['Personal', 'Contact', 'Address', 'Account & security']),
+    ('Doctors', const DoctorsScreen(), 'Naledi Mokoena',
+        ['Professional', 'Practice', 'Contact', 'Address', 'About', 'Account & security']),
+    ('Pharmacies', const PharmaciesScreen(), 'HealthPlus Pharmacy',
+        ['Pharmacy', 'Owner & contact', 'Opening hours', 'Address', 'Services', 'Account & security']),
+  ]) {
+    for (final size in const [Size(1920, 1080), Size(1280, 800)]) {
+      testWidgets('$name: details are grouped into cards under a profile header (${size.width.toInt()} wide)',
+          (tester) async {
+        await _pump(tester, screen, size: size);
+        await _tap(tester, find.text(row));
+        expect(tester.takeException(), isNull, reason: 'laid out without overflow');
+
+        for (final g in groups) {
+          expect(find.text(g), findsWidgets, reason: '"$g" card');
+        }
+        expect(find.text('Member since'), findsOneWidget, reason: 'header figures');
+        expect(find.text('Not provided'), findsWidgets, reason: 'missing details are marked, not hidden');
+        expect(find.textContaining('MUST-NOT-RENDER'), findsNothing, reason: 'credentials never shown');
+        expect(find.textContaining('eliver'), findsNothing, reason: 'no delivery, including the Home Delivery service');
+      });
+    }
   }
 }
 

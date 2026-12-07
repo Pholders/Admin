@@ -32,6 +32,28 @@ class _DetailEntry {
 class _AdminDetailHostState extends State<AdminDetailHost> {
   final _stack = <_DetailEntry>[];
 
+  /// Around the body: a context inside this host for [openDetailOnScreen].
+  final _bodyKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _pendingOpen.addListener(_openPending);
+    // A request made just before this screen was built.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openPending());
+  }
+
+  void _openPending() {
+    final open = _pendingOpen.value;
+    final inside = _bodyKey.currentContext;
+    if (open == null || !mounted || inside == null) return;
+    _pendingOpen.value = null;
+    // Start from the list, so Back returns to it rather than to whatever
+    // detail happened to be open.
+    if (_stack.isNotEmpty) pop(_stack.first);
+    open(inside);
+  }
+
   Future<void> push(WidgetBuilder builder) {
     final entry = _DetailEntry(builder);
     setState(() => _stack.add(entry));
@@ -50,6 +72,7 @@ class _AdminDetailHostState extends State<AdminDetailHost> {
 
   @override
   void dispose() {
+    _pendingOpen.removeListener(_openPending);
     // Leaving the screen with a detail open still runs each opener's cleanup.
     for (final e in _stack.reversed) {
       if (!e.closed.isCompleted) e.closed.complete();
@@ -65,7 +88,7 @@ class _AdminDetailHostState extends State<AdminDetailHost> {
         Positioned.fill(
           child: Offstage(
             offstage: showing,
-            child: TickerMode(enabled: !showing, child: widget.child),
+            child: TickerMode(enabled: !showing, child: KeyedSubtree(key: _bodyKey, child: widget.child)),
           ),
         ),
         for (var i = 0; i < _stack.length; i++)
@@ -101,6 +124,16 @@ class AdminDetailScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(AdminDetailScope old) => depth != old.depth;
+}
+
+final _pendingOpen = ValueNotifier<void Function(BuildContext context)?>(null);
+
+/// Opens a detail from outside any screen's body (the top bar's
+/// notifications): call it right after navigating, and once the new screen
+/// is built, [open] runs with a context inside it, e.g.
+/// `(c) => showOrderDetail(c, 42)`.
+void openDetailOnScreen(void Function(BuildContext context) open) {
+  WidgetsBinding.instance.addPostFrameCallback((_) => _pendingOpen.value = open);
 }
 
 /// Opens [builder]'s detail in place of the screen's table. The future

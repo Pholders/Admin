@@ -6,8 +6,51 @@ import '../../models/nav_item.dart';
 import '../../theme/app_colors.dart';
 import '../../core/utils/logout.dart';
 
-class AppSidebar extends StatelessWidget {
+class AppSidebar extends StatefulWidget {
   const AppSidebar({super.key});
+
+  @override
+  State<AppSidebar> createState() => _AppSidebarState();
+}
+
+class _AppSidebarState extends State<AppSidebar> {
+  /// Every screen builds its own shell, and so its own sidebar. Without this
+  /// the list would jump back to the top on each click, hiding the active
+  /// tab whenever it sits below the fold (Orders, Security, Support, ...).
+  static double _savedOffset = 0;
+
+  late final ScrollController _scroll = ScrollController(initialScrollOffset: _savedOffset)
+    ..addListener(() => _savedOffset = _scroll.offset);
+
+  /// On the active tab's row, to bring it into view when it is off screen
+  /// (after a refresh, or when another screen navigated here).
+  final _activeKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _revealActive() {
+    final row = _activeKey.currentContext;
+    if (!mounted || row == null || !_scroll.hasClients) return;
+    final box = row.findRenderObject() as RenderBox?;
+    final list = Scrollable.maybeOf(row)?.context.findRenderObject() as RenderBox?;
+    if (box == null || list == null || !box.attached || !list.attached) return;
+    // Only scroll when the row is not already fully visible in the list.
+    final top = box.localToGlobal(Offset.zero, ancestor: list).dy;
+    final visible = top >= 0 && top + box.size.height <= list.size.height;
+    if (!visible) {
+      Scrollable.ensureVisible(row, alignment: 0.4, duration: const Duration(milliseconds: 200));
+    }
+  }
 
   static final List<NavSection> _sections = [
     const NavSection(
@@ -101,21 +144,27 @@ class AppSidebar extends StatelessWidget {
             _Logo(),
             const SizedBox(height: 32),
             Expanded(
-              child: ListView(
-                children: [
-                  for (final section in _sections) ...[
-                    _SectionHeader(section: section),
-                    const SizedBox(height: 4),
-                    for (final item in section.items)
-                      _NavRow(
-                        item: item,
-                        selected: currentRoute == item.route,
-                        onTap: () => StoreProvider.of<AppState>(context)
-                            .dispatch(NavigateToAction(item.route)),
-                      ),
-                    const SizedBox(height: 20),
+              // Every row is built (the list is short), so the active one
+              // can always be scrolled to, however far down it is.
+              child: SingleChildScrollView(
+                controller: _scroll,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final section in _sections) ...[
+                      _SectionHeader(section: section, active: section.items.any((i) => i.route == currentRoute)),
+                      const SizedBox(height: 4),
+                      for (final item in section.items)
+                        _NavRow(
+                          key: item.route == currentRoute ? _activeKey : null,
+                          item: item,
+                          selected: currentRoute == item.route,
+                          onTap: () => StoreProvider.of<AppState>(context).dispatch(NavigateToAction(item.route)),
+                        ),
+                      const SizedBox(height: 20),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
             _LogoutButton(),
@@ -126,19 +175,23 @@ class AppSidebar extends StatelessWidget {
   }
 }
 
+/// The Pholders mark (the heart and stethoscope from the patient app's icon)
+/// with the product name.
 class _Logo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: AppColors.primary, width: 1.5),
-          ),
-          child: const Icon(Icons.favorite_border, color: AppColors.primary, size: 20),
+        Image.asset('assets/images/logo.png', height: 42, fit: BoxFit.contain, semanticLabel: 'Pholders'),
+        const SizedBox(width: 10),
+        const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Pholders',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.textPrimary, height: 1.1)),
+            Text('Admin', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+          ],
         ),
       ],
     );
@@ -147,7 +200,10 @@ class _Logo extends StatelessWidget {
 
 class _SectionHeader extends StatelessWidget {
   final NavSection section;
-  const _SectionHeader({required this.section});
+
+  /// Holds the open tab: drawn in the brand colour so the eye finds it.
+  final bool active;
+  const _SectionHeader({required this.section, this.active = false});
 
   @override
   Widget build(BuildContext context) {
@@ -155,14 +211,14 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
-          Icon(section.icon, size: 18, color: AppColors.textPrimary),
+          Icon(section.icon, size: 18, color: active ? AppColors.primary : AppColors.textPrimary),
           const SizedBox(width: 10),
           Text(
             section.title,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
-              color: AppColors.textPrimary,
+              color: active ? AppColors.primaryDark : AppColors.textPrimary,
             ),
           ),
         ],
@@ -176,7 +232,7 @@ class _NavRow extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  const _NavRow({required this.item, required this.selected, required this.onTap});
+  const _NavRow({super.key, required this.item, required this.selected, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -192,9 +248,7 @@ class _NavRow extends StatelessWidget {
             decoration: BoxDecoration(
               color: selected ? AppColors.activeNavBackground : Colors.transparent,
               borderRadius: BorderRadius.circular(8),
-              border: selected
-                  ? const Border(left: BorderSide(color: AppColors.primary, width: 3))
-                  : null,
+              border: selected ? const Border(left: BorderSide(color: AppColors.primary, width: 3)) : null,
             ),
             child: Row(children: [
               Expanded(
@@ -228,12 +282,10 @@ class _CountBadge extends StatelessWidget {
   const _CountBadge(this.resource, this.read, this.tooltip);
 
   /// Unreviewed critical and high alerts, all time.
-  static const alerts = _CountBadge(
-      AdminResource.securityAlertStats, _unreviewedAlerts, _alertsTooltip);
+  static const alerts = _CountBadge(AdminResource.securityAlertStats, _unreviewedAlerts, _alertsTooltip);
 
   /// Orders in progress that are past their status's time limit, right now.
-  static const overdueOrders = _CountBadge(
-      AdminResource.orderTrackingStats, _overdueOrders, _overdueTooltip);
+  static const overdueOrders = _CountBadge(AdminResource.orderTrackingStats, _overdueOrders, _overdueTooltip);
 
   static dynamic _unreviewedAlerts(Map d) => d['unreviewed_critical_or_high'];
   static String _alertsTooltip(num n) => '$n critical or high alerts waiting for review';

@@ -21,7 +21,7 @@ class OverdueOrdersScreen extends StatelessWidget {
       title: 'Overdue Orders',
       subtitle: 'Orders that have waited too long in their status, longest waiting first',
       note: 'Each status has its own time limit, set on the backend; "Overdue after" shows it for each order. '
-          'Orders are view-only here.',
+          'Open one to cancel it if the pharmacy has stopped responding.',
       resource: AdminResource.overdueOrders,
       listKey: 'orders',
       noun: 'overdue orders',

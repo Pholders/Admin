@@ -66,6 +66,10 @@ enum AdminResource {
   supportTickets,
   reviews,
 
+  // Notifications (the bell in the top bar)
+  notifications,
+  notificationCounts,
+
   // Security alerts
   securityAlertStats,
   securityAlerts,

@@ -24,25 +24,35 @@ class AppShell extends StatelessWidget {
           children: [
             const AppSidebar(),
             Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: AppColors.contentBackground,
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TopBar(breadcrumbTrail: 'Pholders', currentPage: currentPage),
-                      const SizedBox(height: 24),
-                      // Record details open here in place of the screen's table.
-                      Expanded(child: AdminDetailHost(child: body)),
-                    ],
+              child: Column(children: [
+                // The bell and the admin's menu sit in the window's corner,
+                // above the content panel.
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 12, 16, 0),
+                  child: Align(alignment: Alignment.centerRight, child: TopBarActions()),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+                    child: Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: AppColors.contentBackground,
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TopBar(breadcrumbTrail: 'Pholders', currentPage: currentPage),
+                          const SizedBox(height: 24),
+                          // Record details open here in place of the screen's table.
+                          Expanded(child: AdminDetailHost(child: body)),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ]),
             ),
           ],
         ),

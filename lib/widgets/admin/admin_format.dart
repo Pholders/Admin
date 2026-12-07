@@ -123,6 +123,20 @@ String formatHours(dynamic value) {
   return '${formatNumber(h / 24, decimals: 1)} days';
 }
 
+/// `"Just now"`, `"5 min ago"`, `"3 h ago"`, `"Yesterday"`, `"4 days ago"`,
+/// then the date, for an ISO-8601 instant.
+String timeAgo(dynamic value, {DateTime? now}) {
+  final at = DateTime.tryParse('${value ?? ''}');
+  if (at == null) return '—';
+  final diff = (now ?? DateTime.now()).toUtc().difference(at.toUtc());
+  if (diff.inMinutes < 1) return 'Just now';
+  if (diff.inHours < 1) return '${diff.inMinutes} min ago';
+  if (diff.inHours < 24) return '${diff.inHours} h ago';
+  if (diff.inDays < 2) return 'Yesterday';
+  if (diff.inDays < 7) return '${diff.inDays} days ago';
+  return formatDate(value);
+}
+
 /// Who an order in progress is waiting on, from its `waiting_on`.
 String waitingOnLabel(dynamic value) => switch ('$value') {
       'pharmacy' => 'Pharmacy',

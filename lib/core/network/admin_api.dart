@@ -179,6 +179,34 @@ class AdminApi {
       get('/users/admin/orders', query: query);
   Future<dynamic> getOrder(Object id) => get('/users/admin/orders/$id');
 
+  /// Cancels an order that is still in progress. [reason] (required, up to
+  /// 500 characters) is saved on the order and shown to the patient when
+  /// [notifyPatient]. Returns the order in the [getOrder] shape. An order
+  /// already picked up, cancelled or rejected is refused with 409
+  /// `ORDER_CLOSED`.
+  Future<dynamic> cancelOrder(Object id, String reason, {bool notifyPatient = true}) =>
+      patch('/users/admin/orders/$id/cancel', body: {'reason': reason, 'notify_patient': notifyPatient});
+
+  // ─── Notifications ──────────────────────────────────────────────────────────
+  // One feed shared by every admin; read and dismissed are per admin.
+
+  /// Newest first, dismissed ones left out. Also returns `unread_count` and
+  /// `unread_high_count`. Filters: `unread`, `type`, `priority`.
+  Future<dynamic> listNotifications(Map<String, dynamic> query) =>
+      get('/users/admin/notifications', query: query);
+
+  /// `{unread_count, unread_high_count}`, for the bell.
+  Future<dynamic> notificationCounts() => get('/users/admin/notifications/counts');
+
+  /// Marks one read, or unread again with [read] false.
+  Future<dynamic> markNotificationRead(Object id, {bool read = true}) =>
+      patch('/users/admin/notifications/$id/read', body: read ? {} : {'read': false});
+
+  Future<dynamic> markAllNotificationsRead() => patch('/users/admin/notifications/read-all');
+
+  /// Removes it from this admin's feed only.
+  Future<dynamic> dismissNotification(Object id) => delete('/users/admin/notifications/$id');
+
   /// Orders in progress right now, per status and per who they wait on, with
   /// overdue counts; plus outcomes for orders created in `from`–`to`
   /// (default: the last 30 days). Filters: `pharmacy_id`, `from`, `to`.
